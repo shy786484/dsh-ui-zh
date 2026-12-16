@@ -1,0 +1,21 @@
+# Local development & verification evidence (not published)
+local-artifacts/
+
+# Build / package output
+*.tgz
+*.tar.gz
+*.zip
+
+# Dependencies & tooling
+node_modules/
+.pnpm-store/
+.npm/
+.DS_Store
+Thumbs.db
+*.log
+
+# Local environment / secrets (never commit)
+.env
+.env.*
+*.local
+*.bak

@@ -1,0 +1,61 @@
+{
+  "name": "dsh-ui-zh",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "可逆的 DeepSeek Harness 界面汉化插件：已安装插件名称/描述、README、/ 指令与技能汉化，强制中文思考，本地缓存与手动微调。",
+  "license": "MIT",
+  "author": "shy786484",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "localization",
+    "i18n",
+    "chinese",
+    "simplified-chinese"
+  ],
+  "homepage": "https://github.com/shy786484/dsh-ui-zh#readme",
+  "bugs": {
+    "url": "https://github.com/shy786484/dsh-ui-zh/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shy786484/dsh-ui-zh.git"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale",
+    "docs",
+    "test",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-input-trigger"
+      ]
+    }
+  }
+}

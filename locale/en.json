@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Interface Chinese Localization",
+    "description": "Displays installed plugin READMEs, names, descriptions, and / commands and skills in Simplified Chinese, with Chinese-thinking prompt injection, per-feature switches, inheritable display modes, DSH model selection, a local translation cache, manual edits, and complete reversibility."
+  }
+}

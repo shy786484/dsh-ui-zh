@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-ui-zh
+      name: dsh-ui-zh
+      config: {}
