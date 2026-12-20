@@ -1,6 +1,6 @@
 # Architecture, injection points & restore paths
 
-Target: **DSH 0.3.0-rc.2** (`web` profile; the DSH-X desktop shell uses the same Web client and Host APIs).
+Target: **DSH 0.3.0-rc.2 and 0.3.0-rc.4** (`web` profile; the DSH-X desktop shell uses the same Web client and Host APIs).
 
 `dsh-ui-zh` consists of one Host ESM entry (`index.js` + `lib/`) and one browser client module (`client.js`). It has no build step and no runtime npm dependencies.
 
@@ -9,11 +9,13 @@ Host (index.js)
   ├─ Cordis inject: webServer, systemPrompt, llm, pluginManager
   ├─ HTTP routes:    /api/dsh-ui-zh/*  (same-origin, auth: required, owner-only)
   ├─ Prompt bridge:  systemPrompt.section + systemPrompt.context
+  ├─ Approval bridge: observe approval.request (outcome unchanged) + correlate tool/call args
   └─ Local state:    $DSH_HOME/plugin-data/dsh-ui-zh/{state.json,cache.json}
 
 Web/Desktop client (client.js)
   ├─ ctx.remote.pluginManager.listBundles / readBundleDetail wrappers
   ├─ ctx.inputTriggers "/" sources (command, skill): candidates() + onPick()
+  ├─ DOM observer:   [data-approval-key] approval cards -> non-blocking AI analysis panel
   └─ ctx.slots:
        plugins.bundle.config  -> ConfigView (key: dsh-ui-zh)
        plugins.detail.actions -> QuickJumpAction (id: dsh-ui-zh-settings-jump)
@@ -80,6 +82,14 @@ The client module is declared in `package.json` under `dsh.client` (`platform: w
 - The text requires Simplified Chinese for all internal reasoning and replies, including while reading English material, code and errors; only direct quotes, identifiers, commands, paths and proper nouns may stay in English.
 - `saveSettings()` compares the requested prompt state and immediately registers or disposes both contributions. Disabling the prompt or master switch cancels them before the next model call; unload does the same.
 
+### 2.6 权限审批弹窗翻译
+
+- **Host observer** (`lib/approval.js`): `index.js` uses optional `ctx.inject(['approval'], ...)` to wrap `approval.request` without changing its arguments or outcome. Each request records `toolName`, `callId`, `reason`, `displayReason`, and asynchronously reads the session's `tool/call` event with the same `callId` to recover the tool arguments/command. Records live in memory only (TTL 10 min, max 30, settled records kept briefly for matching) and the wrapper is restored on unload.
+- **Analysis endpoint**: `POST /api/dsh-ui-zh/approval/analyze` accepts the approval card text (and optional `callId`), matches it against pending records, and calls `analyzeApproval()` in the translator service. The prompt includes only the tool name, approval reason/displayReason, command, parsed arguments/argsRaw and approval text — never session IDs, unrelated conversation, or credentials. The selected DSH model (same engine selection as translation) returns a strict JSON object: `summary`, `whatItDoes`, `files`, `willModify`, `willDelete`, `modificationSummary`, `privacyRisks`, `riskLevel` (`low|medium|high`), `recommendation` (`allow|reject`), `recommendationReason`, `caveats`. Invalid/incomplete output throws and the UI offers retry instead of fabricating a conclusion.
+- **Memory-only cache**: analysis results are cached in memory by `callId` or a hash of the approval payload for 10 minutes (max 30 entries) and are never written to `cache.json`; manual cache editing does not apply to approval analyses.
+- **Client panel** (`client.js`): a `MutationObserver` watches for `[data-approval-key]` approval cards. When `approvalZh` is active it inserts a `.duiz-approval-panel` after `[data-approval-scroll]` and before the action row, shows loading, then renders the plain-language summary, what it does, files/paths, modify/delete tags, privacy risks, recommendation reason and caveats, with risk/recommendation badges and an explicit “AI 建议仅供参考，不会自动批准或拒绝” notice. It never clicks approval buttons; keydown Enter/Escape inside the panel is stopped so approval shortcuts are not triggered. Bilingual mode adds a collapsible original approval text section. Turning the feature/master switch off aborts pending requests and removes all panels; unload disconnects the observer and removes the injected style.
+- **Restore**: disabling `approvalZh` removes the panel and stops new model calls; the original approval card and its allow/reject behavior remain untouched. Uninstall restores `approval.request`, disconnects the observer, removes panels/styles and clears in-memory analyses.
+
 ## 3. Translation engine, errors, and cache
 
 ### Engine
@@ -105,7 +115,8 @@ Directory: `$DSH_HOME/plugin-data/dsh-ui-zh/` (overridable via plugin config `da
       "readmeZh":       { "enabled": true, "mode": "inherit" },  // 'inherit' | 'zh' | 'bilingual'
       "autoDesc":       { "enabled": true, "mode": "inherit" },
       "nameZh":         { "enabled": true, "mode": "inherit" },
-      "commandSkillZh": { "enabled": true, "mode": "inherit" }
+      "commandSkillZh": { "enabled": true, "mode": "inherit" },
+      "approvalZh":     { "enabled": true, "mode": "inherit" }
     },
     "promptZh": { "enabled": true },
     "engine": null                         // null = automatic official Flash; or { "provider", "model" }
@@ -147,6 +158,7 @@ Same-origin, `auth: 'required'`, owner-only (non-owner principals receive 403):
 | `POST /menu` | Translate `/` command/skill candidate names and descriptions |
 | `GET /cache/list`, `POST /cache/update`, `/cache/delete`, `/cache/clear` | Cache management |
 | `POST /warm` | Trigger warm-up (`wait` optional) |
+| `POST /approval/analyze` | Analyze a pending approval popup (plain-language explanation, risk level, allow/reject recommendation); memory-only cache |
 
 ## 4. Restore matrix
 
@@ -156,6 +168,7 @@ Same-origin, `auth: 'required'`, owner-only (non-owner principals receive 403):
 | Disable `自动生成插件描述` | `listBundles` stops adding/replacing with the AI summary | Summary cache retained |
 | Disable `插件名称汉化` | Original names/descriptions and original localized objects are returned untouched | Translation cache retained |
 | Disable `指令/技能汉化` | Original candidates/descriptions; `onPick` unchanged | Menu response cache cleared |
+| Disable `权限审批弹窗翻译` | Pending analysis requests aborted; AI panel removed; original approval card and buttons unchanged | In-memory approval analyses cleared on unload; no persistent cache |
 | Disable Chinese-thinking prompt | section/context disposers run immediately | Re-enable registers again |
 | Master switch off / “一键还原（关闭全部）” | All display features revert to originals; stored sub-switches, engine, and cache kept | Re-enable master restores prior settings |
 | Delete a cache entry / clear cache | Entry removed; next display falls back to original and retranslates when requested | No residual translation for that key |
@@ -165,8 +178,9 @@ Same-origin, `auth: 'required'`, owner-only (non-owner principals receive 403):
 
 ## 5. Known constraints
 
-1. Runtime wrapping relies on `ctx.remote.pluginManager` methods and the internal `ctx.inputTriggers.live.sources` array; these are verified on DSH `0.3.0-rc.2` but are not stable public API guarantees.
+1. Runtime wrapping relies on `ctx.remote.pluginManager` methods and the internal `ctx.inputTriggers.live.sources` array; these are verified on DSH `0.3.0-rc.2` and `0.3.0-rc.4` but are not stable public API guarantees.
 2. Core static UI strings already localized by DSH's official `zh-CN` locale are not retranslated; third-party plugins' own hard-coded UI labels are outside scope.
 3. Existing localized metadata with real Chinese is kept; only English content or untranslated fields are translated.
 4. Command/skill invocation identifiers stay original by design to keep them executable and model/tool compatible.
 5. `test/cold-start.test.mjs` requires a locally installed DSH Cordis package (`DSH_INSTALL_DIR`) and is skipped otherwise.
+6. Approval popup integration relies on DSH's `approval.request` service and the `[data-approval-key]` / `[data-approval-scroll]` DOM attributes of the approval card (verified on DSH 0.3.0-rc.4); a future DSH UI refactor could change these hooks.

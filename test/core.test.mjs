@@ -18,12 +18,12 @@ import {
 
 const bilingualReadme = (original, translated) => translated + '\n\n---\n\n**英文原文（English original）**\n\n' + original
 
-test('设置默认值：四项功能默认开启且模式跟随全局；总开关与单项开关、双层显示模式正确解析', () => {
+test('设置默认值：五项功能默认开启且模式跟随全局；总开关与单项开关、双层显示模式正确解析', () => {
   const s = defaultSettings()
   assert.equal(s.masterEnabled, true)
   assert.equal(s.globalMode, 'zh')
   assert.equal(s.engine, null)
-  for (const key of ['readmeZh', 'autoDesc', 'nameZh', 'commandSkillZh']) {
+  for (const key of ['readmeZh', 'autoDesc', 'nameZh', 'commandSkillZh', 'approvalZh']) {
     assert.deepEqual(s.features[key], { enabled: true, mode: 'inherit' })
     assert.equal(resolveMode(s, key), 'zh')
   }

@@ -56,6 +56,8 @@ export function makeFakeLlm({ fail = null } = {}) {
     fail,
     emptySummaryNext: 0,
     emptyMarkdownNext: 0,
+    approvalRaw: null,
+    approvalError: null,
     listProviders() {
       return [{ id: 'deepseek-account', name: 'DeepSeek 官方' }, { id: 'alt-provider', name: '备用模型服务' }]
     },
@@ -72,6 +74,25 @@ export function makeFakeLlm({ fail = null } = {}) {
       if (llm.fail) {
         const message = typeof llm.fail === 'function' ? llm.fail(call, calls.length) : llm.fail
         if (message) throw new Error(message)
+      }
+      if (system.includes('权限审批安全分析助手')) {
+        if (llm.approvalError) throw new Error(llm.approvalError)
+        const raw = llm.approvalRaw ?? JSON.stringify({
+          summary: '删除临时目录中的文件',
+          whatItDoes: '执行 rm -rf /tmp/foo，删除 /tmp/foo 目录及其内容。',
+          files: ['/tmp/foo'],
+          willModify: true,
+          willDelete: true,
+          modificationSummary: '会删除 /tmp/foo 目录及其中的文件，操作不可逆。',
+          privacyRisks: [],
+          riskLevel: 'high',
+          recommendation: 'reject',
+          recommendationReason: '包含递归强制删除，可能造成不可逆数据丢失，建议拒绝。',
+          caveats: ['请确认 /tmp/foo 是否确实可以删除。'],
+        })
+        yield { type: 'text-delta', text: raw }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
       }
       // 模拟模型只返回 finish、没有任何文本增量：streamText 将抛“模型返回了空内容”。
       if (system.includes('撰写简明中文简介') && llm.emptySummaryNext > 0) {

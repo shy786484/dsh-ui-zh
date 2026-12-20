@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
       statePromise: null,
       diag: { list: false, detail: false, menu: false, menuSources: 0, lastRefresh: null, lastError: null },
       menuCache: new Map(),
+      approval: { observer: null, panels: new Map() },
     };
     let runtimeRefresh = null;
 
@@ -24,6 +25,7 @@ window.__ModuleLoader__.load({
         cache: 'no-store',
         headers: opts.body !== undefined ? { 'content-type': 'application/json' } : {},
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: opts.signal,
       }).then(async (res) => {
         const text = await res.text();
         let json;
@@ -58,6 +60,7 @@ window.__ModuleLoader__.load({
     async function onLocalChange() {
       try { await ensureState(true); } catch (e) { /* keep last known state */ }
       clearMenuCache();
+      try { syncApprovalPanels(); } catch (e) { /* approval panel sync is best-effort */ }
       refreshOfficialViews('settings');
     }
 
@@ -260,6 +263,7 @@ window.__ModuleLoader__.load({
       { key: 'autoDesc', title: '自动生成插件描述', hint: '用模型为已安装插件生成一句简明中文简介，作为独立描述层展示。' },
       { key: 'nameZh', title: '插件名称汉化', hint: '把已安装插件的标题与描述翻译成简体中文，原文保留在缓存与还原路径中。' },
       { key: 'commandSkillZh', title: '指令/技能汉化', hint: '汉化 / 菜单中官方指令与技能的名称、描述；调用时还原为原标识，保证指令可用。' },
+      { key: 'approvalZh', title: '权限审批弹窗翻译', hint: '出现权限审批弹窗时自动调用模型，用大白话说明要做什么、涉及文件、改动/删除与隐私风险，并给出风险等级和建议；审批内容仅发送给所选模型，不写入缓存；仅作参考，不会自动批准或拒绝。' },
     ];
     const MODE_LABELS = { inherit: '跟随全局', zh: '仅显示汉化', bilingual: '双语同时显示' };
     const KIND_LABELS = {
@@ -802,6 +806,277 @@ window.__ModuleLoader__.load({
 `;
 
     // ---------------------------------------------------------------------
+    // Approval popup analysis (DOM observer + non-blocking AI panel)
+    // ---------------------------------------------------------------------
+    const APPROVAL_CSS = `
+.duiz-approval-panel { margin: 0 16px 12px; padding: 12px 14px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.28)); border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b6ef5) 5%, var(--dsw-specific-input-major, transparent)); color: var(--dsw-alias-label-primary, #1c1f24); font-size: 12.5px; line-height: 1.6; max-height: 260px; overflow-y: auto; box-sizing: border-box; }
+.duiz-approval-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 6px; }
+.duiz-approval-title { font-size: 12.5px; font-weight: 650; letter-spacing: .01em; }
+.duiz-approval-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.55; white-space: nowrap; border: 1px solid transparent; }
+.duiz-approval-badge.loading { color: var(--dsw-alias-label-secondary, #6b7280); background: rgba(127,127,127,.12); }
+.duiz-approval-badge.risk-low { color: var(--dsw-alias-state-success-primary, #2f855a); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f855a) 12%, transparent); }
+.duiz-approval-badge.risk-medium { color: var(--dsw-alias-state-warn-primary, #b7791f); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b7791f) 14%, transparent); }
+.duiz-approval-badge.risk-high { color: var(--dsw-alias-state-error-primary, #c53030); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #c53030) 12%, transparent); }
+.duiz-approval-badge.rec-allow { color: var(--dsw-alias-state-success-primary, #2f855a); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f855a) 12%, transparent); }
+.duiz-approval-badge.rec-reject { color: var(--dsw-alias-state-error-primary, #c53030); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #c53030) 12%, transparent); }
+.duiz-approval-note { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8a919c); margin-bottom: 8px; }
+.duiz-approval-loading { display: flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-secondary, #6b7280); padding: 4px 0; }
+.duiz-approval-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--dsw-alias-label-tertiary, #8a919c) 35%, transparent); border-top-color: var(--dsw-alias-state-business-primary, #3b6ef5); animation: duiz-approval-spin .8s linear infinite; flex: none; }
+@keyframes duiz-approval-spin { to { transform: rotate(360deg); } }
+.duiz-approval-summary { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary, #1c1f24); margin-bottom: 8px; }
+.duiz-approval-grid { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.duiz-approval-item { display: flex; flex-direction: column; gap: 1px; }
+.duiz-approval-label { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-secondary, #6b7280); letter-spacing: .02em; }
+.duiz-approval-value { color: var(--dsw-alias-label-primary, #1c1f24); overflow-wrap: anywhere; }
+.duiz-approval-value ul { margin: 2px 0 0; padding-left: 18px; }
+.duiz-approval-value li { margin: 1px 0; }
+.duiz-approval-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 2px; }
+.duiz-approval-tag { display: inline-flex; padding: 0 6px; border-radius: 5px; font-size: 10.5px; line-height: 1.6; background: rgba(127,127,127,.12); color: var(--dsw-alias-label-secondary, #6b7280); }
+.duiz-approval-tag.warn { color: var(--dsw-alias-state-warn-primary, #b7791f); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b7791f) 12%, transparent); }
+.duiz-approval-tag.danger { color: var(--dsw-alias-state-error-primary, #c53030); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #c53030) 12%, transparent); }
+.duiz-approval-error { color: var(--dsw-alias-state-error-primary, #c53030); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.duiz-approval-retry { appearance: none; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.3)); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary, #1c1f24); font: inherit; font-size: 11.5px; padding: 2px 9px; cursor: pointer; }
+.duiz-approval-retry:hover { background: rgba(127,127,127,.12); }
+.duiz-approval-original { margin-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l2, rgba(127,127,127,.28)); padding-top: 6px; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.duiz-approval-original summary { cursor: pointer; width: fit-content; }
+.duiz-approval-original pre { margin: 6px 0 0; padding: 8px; border-radius: 8px; background: rgba(127,127,127,.08); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11px; line-height: 1.55; color: var(--dsw-alias-label-primary, #1c1f24); }
+@media (prefers-reduced-motion: reduce) { .duiz-approval-spinner { animation: none; } }
+`;
+
+    const APPROVAL_RISK_LABELS = { low: '低风险', medium: '中风险', high: '高风险' };
+    const APPROVAL_REC_LABELS = { allow: '建议允许', reject: '建议拒绝' };
+
+    function approvalFeatureActive() {
+      const eff = runtime.state && runtime.state.effective;
+      return !!(eff && eff.features && eff.features.approvalZh);
+    }
+
+    function approvalMode() {
+      const eff = runtime.state && runtime.state.effective;
+      return (eff && eff.modes && eff.modes.approvalZh) || 'zh';
+    }
+
+    function ensureApprovalStyles() {
+      if (typeof document === 'undefined' || !document.head) return null;
+      let style = document.getElementById('duiz-approval-style');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'duiz-approval-style';
+        style.textContent = APPROVAL_CSS;
+        document.head.appendChild(style);
+        runtime.cleanups.push(() => { try { style.remove(); } catch (e) { /* ignore */ } });
+      }
+      return style;
+    }
+
+    function approvalEl(tag, className, text) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    }
+
+    function approvalList(items) {
+      const ul = document.createElement('ul');
+      for (const item of items) {
+        const li = document.createElement('li');
+        li.textContent = item;
+        ul.appendChild(li);
+      }
+      return ul;
+    }
+
+    function approvalValue(text, items) {
+      const wrap = approvalEl('div', 'duiz-approval-value');
+      if (text) wrap.appendChild(approvalEl('div', '', text));
+      if (items && items.length) wrap.appendChild(approvalList(items));
+      return wrap;
+    }
+
+    function approvalItem(label, valueNode) {
+      const item = approvalEl('div', 'duiz-approval-item');
+      item.appendChild(approvalEl('div', 'duiz-approval-label', label));
+      item.appendChild(valueNode);
+      return item;
+    }
+
+    function extractApprovalText(root) {
+      const body = root && root.querySelector ? root.querySelector('[data-approval-scroll]') : null;
+      const source = body || root;
+      if (!source) return '';
+      return String(source.innerText || source.textContent || '').trim();
+    }
+
+    function removeApprovalPanel(state) {
+      if (!state) return;
+      try { if (state.controller) state.controller.abort(); } catch (e) { /* ignore */ }
+      try { if (state.panel && state.panel.parentNode) state.panel.parentNode.removeChild(state.panel); } catch (e) { /* ignore */ }
+      runtime.approval.panels.delete(state.root);
+    }
+
+    function renderApprovalPanel(state, view) {
+      const panel = state.panel;
+      if (!panel) return;
+      panel.replaceChildren();
+      panel.setAttribute('aria-busy', view.status === 'loading' ? 'true' : 'false');
+      panel.setAttribute('data-duiz-approval-status', view.status);
+      const head = approvalEl('div', 'duiz-approval-head');
+      head.appendChild(approvalEl('span', 'duiz-approval-title', 'AI 审批助手'));
+      if (view.status === 'loading') {
+        head.appendChild(approvalEl('span', 'duiz-approval-badge loading', '分析中…'));
+      } else if (view.status === 'error') {
+        head.appendChild(approvalEl('span', 'duiz-approval-badge risk-high', '分析失败'));
+      } else if (view.analysis) {
+        const a = view.analysis;
+        head.appendChild(approvalEl('span', 'duiz-approval-badge risk-' + a.riskLevel, APPROVAL_RISK_LABELS[a.riskLevel] || a.riskLevel));
+        head.appendChild(approvalEl('span', 'duiz-approval-badge rec-' + a.recommendation, APPROVAL_REC_LABELS[a.recommendation] || a.recommendation));
+      }
+      panel.appendChild(head);
+      panel.appendChild(approvalEl('div', 'duiz-approval-note', 'AI 建议仅供参考，不会自动批准或拒绝；请自行核对后选择。'));
+      if (view.status === 'loading') {
+        const loading = approvalEl('div', 'duiz-approval-loading');
+        loading.appendChild(approvalEl('span', 'duiz-approval-spinner'));
+        loading.appendChild(approvalEl('span', '', '正在用大白话分析这次操作…'));
+        panel.appendChild(loading);
+        return;
+      }
+      if (view.status === 'error') {
+        const err = approvalEl('div', 'duiz-approval-error');
+        err.appendChild(approvalEl('span', '', '分析失败：' + (view.error || '未知错误')));
+        const retry = approvalEl('button', 'duiz-approval-retry', '重试');
+        retry.type = 'button';
+        retry.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); void requestApprovalAnalysis(state); });
+        err.appendChild(retry);
+        panel.appendChild(err);
+        return;
+      }
+      const a = view.analysis;
+      if (!a) return;
+      panel.appendChild(approvalEl('div', 'duiz-approval-summary', a.summary));
+      const grid = approvalEl('div', 'duiz-approval-grid');
+      grid.appendChild(approvalItem('做什么', approvalValue(a.whatItDoes, null)));
+      grid.appendChild(approvalItem('涉及文件 / 路径', a.files && a.files.length ? approvalValue('', a.files) : approvalValue('未发现明确文件路径', null)));
+      const changeValue = approvalEl('div', 'duiz-approval-value');
+      const tags = approvalEl('div', 'duiz-approval-tags');
+      if (a.willDelete) tags.appendChild(approvalEl('span', 'duiz-approval-tag danger', '可能删除'));
+      if (a.willModify) tags.appendChild(approvalEl('span', 'duiz-approval-tag warn', '可能修改'));
+      if (!a.willDelete && !a.willModify) tags.appendChild(approvalEl('span', 'duiz-approval-tag', '不修改 / 不删除'));
+      changeValue.appendChild(tags);
+      changeValue.appendChild(approvalEl('div', '', a.modificationSummary));
+      grid.appendChild(approvalItem('会不会改动或删除', changeValue));
+      grid.appendChild(approvalItem('隐私风险', a.privacyRisks && a.privacyRisks.length ? approvalValue('', a.privacyRisks) : approvalValue('模型未发现明显隐私风险', null)));
+      grid.appendChild(approvalItem('建议理由', approvalValue(a.recommendationReason, null)));
+      if (a.caveats && a.caveats.length) grid.appendChild(approvalItem('需要留意', approvalValue('', a.caveats)));
+      panel.appendChild(grid);
+      if (view.mode === 'bilingual' && view.text) {
+        const details = approvalEl('details', 'duiz-approval-original');
+        details.appendChild(approvalEl('summary', '', '原始审批信息'));
+        details.appendChild(approvalEl('pre', '', view.text));
+        panel.appendChild(details);
+      }
+    }
+
+    async function requestApprovalAnalysis(state) {
+      if (!approvalFeatureActive()) { removeApprovalPanel(state); return; }
+      if (state.controller) { try { state.controller.abort(); } catch (e) { /* ignore */ } }
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      state.controller = controller;
+      const requestId = ++state.requestId;
+      state.text = extractApprovalText(state.root);
+      state.mode = approvalMode();
+      if (!state.text) {
+        state.status = 'error'; state.error = '未读取到审批内容'; state.analysis = null;
+        renderApprovalPanel(state, state);
+        return;
+      }
+      state.status = 'loading'; state.error = null; state.analysis = null;
+      renderApprovalPanel(state, state);
+      try {
+        const json = await api('approval/analyze', { method: 'POST', body: { text: state.text }, signal: controller ? controller.signal : undefined });
+        if (requestId !== state.requestId || !state.root.isConnected) return;
+        if (!json || json.enabled === false) { removeApprovalPanel(state); return; }
+        state.mode = json.mode || approvalMode();
+        state.analysis = json.analysis;
+        state.status = 'ready';
+        renderApprovalPanel(state, state);
+      } catch (error) {
+        if (requestId !== state.requestId) return;
+        if (error && (error.name === 'AbortError' || /abort/i.test(String(error.message || '')))) return;
+        state.status = 'error';
+        state.error = String((error && error.message) || error || '分析失败');
+        renderApprovalPanel(state, state);
+      }
+    }
+
+    function createApprovalPanel(root) {
+      if (!root || !root.isConnected || runtime.approval.panels.has(root)) return;
+      const existing = root.querySelector ? root.querySelector('[data-duiz-approval-panel]') : null;
+      if (existing) existing.remove();
+      const body = root.querySelector ? root.querySelector('[data-approval-scroll]') : null;
+      if (!body || typeof body.insertAdjacentElement !== 'function') return;
+      ensureApprovalStyles();
+      const panel = approvalEl('div', 'duiz-approval-panel');
+      panel.setAttribute('data-duiz-approval-panel', '');
+      panel.setAttribute('role', 'region');
+      panel.setAttribute('aria-label', 'AI 审批分析');
+      panel.setAttribute('aria-live', 'polite');
+      panel.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
+      });
+      body.insertAdjacentElement('afterend', panel);
+      const state = { root, panel, controller: null, requestId: 0, text: '', status: 'loading', analysis: null, error: null, mode: approvalMode() };
+      runtime.approval.panels.set(root, state);
+      void requestApprovalAnalysis(state);
+    }
+
+    function syncApprovalPanels() {
+      if (typeof document === 'undefined' || !document.body || typeof document.querySelectorAll !== 'function') return;
+      if (!approvalFeatureActive()) {
+        for (const state of [...runtime.approval.panels.values()]) removeApprovalPanel(state);
+        return;
+      }
+      ensureApprovalStyles();
+      for (const [root, state] of [...runtime.approval.panels]) {
+        if (!root.isConnected || !state.panel.isConnected) { removeApprovalPanel(state); continue; }
+        if (state.status === 'ready' && state.mode !== approvalMode()) {
+          state.mode = approvalMode();
+          renderApprovalPanel(state, state);
+        }
+      }
+      for (const root of document.querySelectorAll('[data-approval-key]')) {
+        if (!runtime.approval.panels.has(root)) createApprovalPanel(root);
+      }
+    }
+
+    function setupApprovalObserver() {
+      if (typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') return;
+      if (runtime.approval.observer) return;
+      let scheduled = false;
+      const schedule = () => {
+        if (scheduled) return;
+        scheduled = true;
+        const run = () => {
+          scheduled = false;
+          try { syncApprovalPanels(); } catch (e) { runtime.diag.lastError = 'approval:' + String((e && e.message) || e); }
+        };
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+        else setTimeout(run, 30);
+      };
+      const observer = new MutationObserver(schedule);
+      observer.observe(document.body, { childList: true, subtree: true });
+      runtime.approval.observer = observer;
+      runtime.cleanups.push(() => {
+        try { observer.disconnect(); } catch (e) { /* ignore */ }
+        runtime.approval.observer = null;
+        for (const state of [...runtime.approval.panels.values()]) removeApprovalPanel(state);
+        const style = document.getElementById('duiz-approval-style');
+        if (style) { try { style.remove(); } catch (e) { /* ignore */ } }
+      });
+      schedule();
+    }
+
+
+    // ---------------------------------------------------------------------
     // Client plugin lifecycle
     // ---------------------------------------------------------------------
     function apply(ctx) {
@@ -822,12 +1097,14 @@ window.__ModuleLoader__.load({
           if (disposed) return;
           try { setupRemotePatches(ctx); } catch (e) { runtime.diag.lastError = 'remote:' + String((e && e.message) || e); }
           try { setupInputTriggers(ctx); } catch (e) { runtime.diag.lastError = 'triggers:' + String((e && e.message) || e); }
+          try { setupApprovalObserver(); syncApprovalPanels(); } catch (e) { runtime.diag.lastError = 'approval:' + String((e && e.message) || e); }
         };
         void start();
         const retry = setInterval(() => {
           runtime.cleanups = runtime.cleanups || [];
           try { setupRemotePatches(ctx); } catch (e) { runtime.diag.lastError = 'remote:' + String((e && e.message) || e); }
           try { setupInputTriggers(ctx); } catch (e) { runtime.diag.lastError = 'triggers:' + String((e && e.message) || e); }
+          try { setupApprovalObserver(); syncApprovalPanels(); } catch (e) { runtime.diag.lastError = 'approval:' + String((e && e.message) || e); }
           if (!runtime.state) { void ensureState(true).catch(() => {}); }
         }, 1500);
         let lastRevision = runtime.state ? runtime.state.revision : null;
@@ -838,6 +1115,7 @@ window.__ModuleLoader__.load({
             if (disposed) return;
             const changed = (lastRevision !== fresh.revision) || (lastBoot !== fresh.bootId);
             lastRevision = fresh.revision; lastBoot = fresh.bootId;
+            try { syncApprovalPanels(); } catch (e) { runtime.diag.lastError = 'approval:' + String((e && e.message) || e); }
             if (changed) { clearMenuCache(); refreshOfficialViews('poll'); }
           } catch (e) { /* host sleep or restart: retry next tick */ }
         }, 3000);
@@ -850,6 +1128,7 @@ window.__ModuleLoader__.load({
             try { fn(); } catch (e) { /* ignore */ }
           }
           runtime.triggersReady = false;
+          runtime.approval = { observer: null, panels: new Map() };
           runtime.diag = { list: false, detail: false, menu: false, menuSources: 0, lastRefresh: null, lastError: null };
         };
       }, 'dsh-ui-zh: client injection lifecycle');

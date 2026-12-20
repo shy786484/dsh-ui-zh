@@ -11,7 +11,7 @@ function makeMockState(overrides = {}) {
   const base = {
     settings: {
       masterEnabled: true, globalMode: 'zh', engine: null,
-      features: { readmeZh: { enabled: true, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: true, mode: 'inherit' } },
+      features: { readmeZh: { enabled: true, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: true, mode: 'inherit' }, approvalZh: { enabled: true, mode: 'inherit' } },
       promptZh: { enabled: true },
     },
     revision: 1, bootId: 'boot-1',
@@ -26,7 +26,7 @@ function makeMockState(overrides = {}) {
   if (overrides.settings) base.settings = Object.assign({}, base.settings, overrides.settings)
   const s = base.settings
   const flags = {}; const modes = {}
-  for (const k of ['readmeZh', 'autoDesc', 'nameZh', 'commandSkillZh']) {
+  for (const k of ['readmeZh', 'autoDesc', 'nameZh', 'commandSkillZh', 'approvalZh']) {
     flags[k] = s.masterEnabled && s.features[k].enabled
     modes[k] = s.features[k].mode === 'inherit' ? s.globalMode : s.features[k].mode
   }
@@ -166,7 +166,7 @@ test('remote 包装：名称/描述/README 仅在功能生效时替换；关闭�
     assert.ok(h.requests.some((r) => r.path === 'read-detail' && r.body.name === 'fixture-a'))
 
     // 关闭 readme 开关：readBundleDetail 直接调用原函数，不访问本地 API
-    const offState = makeMockState({ settings: { features: { readmeZh: { enabled: false, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: true, mode: 'inherit' } } } })
+    const offState = makeMockState({ settings: { features: { readmeZh: { enabled: false, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: true, mode: 'inherit' }, approvalZh: { enabled: true, mode: 'inherit' } } } })
     await h.localChange(offState)
     const before = h.requests.filter((r) => r.path === 'read-detail').length
     const origDetail = await h.remote.pluginManager.readBundleDetail('fixture-a', 'zh-CN', {})
@@ -254,7 +254,7 @@ test('斜杠菜单“仅显示汉化”：不展示英文别名；onPick 把中�
     assert.equal(filteredNone.length, 0)
 
     // 关闭指令/技能汉化：返回原始候选对象（含原生 label 与英文描述），不发生改写
-    const offState = makeMockState({ settings: { features: { readmeZh: { enabled: true, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: false, mode: 'inherit' } } } })
+    const offState = makeMockState({ settings: { features: { readmeZh: { enabled: true, mode: 'inherit' }, autoDesc: { enabled: true, mode: 'inherit' }, nameZh: { enabled: true, mode: 'inherit' }, commandSkillZh: { enabled: false, mode: 'inherit' }, approvalZh: { enabled: true, mode: 'inherit' } } } })
     await h.localChange(offState)
     const offCmd = await cmdSource.candidates({}, { query: '' })
     assert.equal(offCmd[0].name, 'compact')

@@ -1,6 +1,6 @@
 {
   "name": "dsh-ui-zh",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "可逆的 DeepSeek Harness 界面汉化插件：已安装插件名称/描述、README、/ 指令与技能汉化，强制中文思考，本地缓存与手动微调。",

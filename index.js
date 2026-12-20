@@ -8,6 +8,7 @@ import { createStore, defaultDataDir } from './lib/store.js'
 import { createTranslator } from './lib/translator.js'
 import { createHttpHandler } from './lib/http.js'
 import { invalidateEngines } from './lib/llm.js'
+import { createApprovalObserver } from './lib/approval.js'
 
 export const name = 'dsh-ui-zh'
 
@@ -31,6 +32,7 @@ export function apply(ctx, config = {}) {
   const dataDir = typeof config?.dataDir === 'string' && config.dataDir.trim() ? config.dataDir : defaultDataDir()
   const store = createStore({ dataDir, logger })
   const service = createTranslator({ ctx, store, logger, dataDir })
+  const approvalObserver = createApprovalObserver({ logger })
 
   let promptDisposers = []
   let disposed = false
@@ -66,8 +68,18 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => () => {
     disposed = true
     disposePrompt()
+    approvalObserver.clear()
     service.stop()
   }, 'dsh-ui-zh: cleanup')
+
+  // approval 服务是可选的：等待它出现后包装 request 以记录待审批操作与关联工具参数；卸载时恢复原方法。
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['approval'], (scope) => {
+      const approval = scope.get?.('approval') ?? scope.approval
+      const dispose = approvalObserver.wrap(approval)
+      scope.effect(() => dispose, 'dsh-ui-zh: approval observer')
+    })
+  }
 
   // 引擎目录随 DSH 的模型接入变化刷新。
   const invalidate = () => invalidateEngines(ctx)
@@ -84,7 +96,7 @@ export function apply(ctx, config = {}) {
       kind: 'prefix',
       path: API_PREFIX,
       auth: 'required',
-      handler: createHttpHandler(service),
+      handler: createHttpHandler(service, { approvalObserver }),
     }), `dsh-ui-zh: ${API_PREFIX}`)
   } else {
     logger.warn('[dsh-ui-zh] webServer 服务不可用：仅能通过 Host API 使用，无法挂载 HTTP 路由与界面')
